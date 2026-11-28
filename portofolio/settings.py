@@ -72,7 +72,44 @@ REST_FRAMEWORK = {
         "rest_framework.authentication.TokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
+    # Batas permintaan per IP untuk endpoint yang rawan disalahgunakan
+    # (spam email reset password, coba-coba token Google).
+    "DEFAULT_THROTTLE_RATES": {
+        "password_reset": "10/hour",
+        "google_login": "30/hour",
+    },
 }
+
+# ---------- Email (Lupa Kata Sandi) ----------
+# Default: email TIDAK dikirim sungguhan, tapi dicetak di terminal tempat
+# `runserver` berjalan (cukup untuk development / demo). Untuk mengirim email
+# asli lewat Gmail, isi di .env.prod:
+#   EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+#   EMAIL_HOST_USER=alamat@gmail.com
+#   EMAIL_HOST_PASSWORD=<App Password Gmail 16 karakter>
+EMAIL_BACKEND = os.getenv(
+    "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
+)
+EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
+EMAIL_USE_TLS = True
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+DEFAULT_FROM_EMAIL = os.getenv(
+    "DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "noreply@myportfolio.local"
+)
+# Kode reset berlaku 1 jam (bawaan Django 3 hari, terlalu lama).
+PASSWORD_RESET_TIMEOUT = 60 * 60
+
+# ---------- Login dengan Google ----------
+# Isi dengan Web Client ID dari Google Cloud Console (boleh lebih dari satu,
+# pisahkan dengan koma). Nilainya HARUS sama dengan GOOGLE_SERVER_CLIENT_ID
+# yang dipakai aplikasi Flutter.
+GOOGLE_CLIENT_IDS = [
+    client_id.strip()
+    for client_id in os.getenv("GOOGLE_CLIENT_IDS", "").split(",")
+    if client_id.strip()
+]
 
 # Local development CORS settings for Flutter Web (Chrome).
 # Uses the `PRODUCTION` flag from `.env` / `.env.prod` (Tutorial 00/01):

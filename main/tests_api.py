@@ -2,6 +2,10 @@ import os
 import uuid
 from unittest import mock
 
+from django.core import mail
+from django.core.cache import cache
+from django.test import override_settings
+
 from django.contrib.auth.models import Group, User
 from django.urls import reverse
 from rest_framework import status
@@ -543,3 +547,242 @@ class TokenAuthAPITests(APITestCase):
         self.assertTrue(self.client.login(username="owner", password="test-password"))
         response = self.client.post(self.logout_url)
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+
+class RegisterAPITests(APITestCase):
+    """POST /api/v1/auth/register/ - dipakai layar Daftar Akun di aplikasi Flutter."""
+
+    def setUp(self):
+        self.url = reverse("api:api_register")
+        self.payload = {
+            "full_name": "Alisa Selvia Saharani",
+            "email": "alisa@example.com",
+            "username": "alisa",
+            "password": "KataSandiKuat123",
+        }
+
+    def test_register_creates_user_without_login(self):
+        response = self.client.post(self.url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        user = User.objects.get(username="alisa")
+        self.assertEqual(user.first_name, "Alisa")
+        self.assertEqual(user.last_name, "Selvia Saharani")
+        self.assertEqual(user.email, "alisa@example.com")
+        self.assertTrue(user.check_password("KataSandiKuat123"))  # tersimpan ter-hash
+        self.assertFalse(user.is_superuser)
+        self.assertNotIn("password", response.data)
+
+    def test_registered_user_can_get_token(self):
+        self.client.post(self.url, self.payload, format="json")
+        response = self.client.post(
+            reverse("api:api_token_auth"),
+            {"username": "alisa", "password": "KataSandiKuat123"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("token", response.data)
+
+    def test_duplicate_username_is_case_insensitive(self):
+        User.objects.create_user(username="Alisa", password="x-password-1")
+        response = self.client.post(self.url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("username", response.data)
+
+    def test_duplicate_email_is_rejected(self):
+        User.objects.create_user(
+            username="lain", email="ALISA@example.com", password="x-password-1",
+        )
+        response = self.client.post(self.url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("email", response.data)
+
+    def test_weak_password_is_rejected(self):
+        for weak in ("12345678", "password"):
+            response = self.client.post(
+                self.url, {**self.payload, "password": weak}, format="json",
+            )
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn("password", response.data)
+        self.assertFalse(User.objects.filter(username="alisa").exists())
+
+    def test_missing_fields_are_rejected(self):
+        response = self.client.post(self.url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        for field in ("full_name", "email", "username", "password"):
+            self.assertIn(field, response.data)
+
+    def test_html_tags_are_stripped_from_full_name(self):
+        response = self.client.post(
+            self.url, {**self.payload, "full_name": "<b>Alisa</b> S"}, format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(User.objects.get(username="alisa").first_name, "Alisa")
+
+    def test_get_is_not_allowed(self):
+        self.assertEqual(
+            self.client.get(self.url).status_code, status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+
+class PasswordResetAPITests(APITestCase):
+    """Alur Lupa Kata Sandi: minta kode lewat email, lalu ganti sandi dengan kode itu."""
+
+    def setUp(self):
+        cache.clear()  # throttle memakai cache; bersihkan supaya tes tidak saling mempengaruhi
+        self.user = User.objects.create_user(
+            username="alisa", email="alisa@example.com", password="SandiLama12345",
+        )
+        self.request_url = reverse("api:api_password_reset")
+        self.confirm_url = reverse("api:api_password_reset_confirm")
+
+    def _request_code(self):
+        self.client.post(self.request_url, {"email": "alisa@example.com"}, format="json")
+        body = mail.outbox[-1].body
+        # kode berbentuk <uid>.<token> dan ada di baris sendiri
+        return next(line for line in body.splitlines() if "." in line and " " not in line)
+
+    def test_request_sends_email_with_code(self):
+        response = self.client.post(
+            self.request_url, {"email": "ALISA@example.com"}, format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["alisa@example.com"])
+
+    def test_unknown_email_gets_same_response_and_no_email(self):
+        response = self.client.post(
+            self.request_url, {"email": "tidak-ada@example.com"}, format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_invalid_email_format_is_rejected(self):
+        response = self.client.post(self.request_url, {"email": "bukan-email"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_confirm_changes_password(self):
+        uid, token = self._request_code().split(".", 1)
+        response = self.client.post(
+            self.confirm_url,
+            {"uid": uid, "token": token, "new_password": "SandiBaru98765"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("SandiBaru98765"))
+
+    def test_code_cannot_be_reused(self):
+        uid, token = self._request_code().split(".", 1)
+        payload = {"uid": uid, "token": token, "new_password": "SandiBaru98765"}
+        self.assertEqual(
+            self.client.post(self.confirm_url, payload, format="json").status_code, 200,
+        )
+        again = self.client.post(
+            self.confirm_url, {**payload, "new_password": "SandiLain98765"}, format="json",
+        )
+        self.assertEqual(again.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_wrong_token_is_rejected(self):
+        uid, _ = self._request_code().split(".", 1)
+        response = self.client.post(
+            self.confirm_url,
+            {"uid": uid, "token": "salah-token", "new_password": "SandiBaru98765"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("SandiLama12345"))
+
+    def test_garbage_uid_is_rejected_not_500(self):
+        response = self.client.post(
+            self.confirm_url,
+            {"uid": "###", "token": "x", "new_password": "SandiBaru98765"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_weak_new_password_is_rejected(self):
+        uid, token = self._request_code().split(".", 1)
+        response = self.client.post(
+            self.confirm_url,
+            {"uid": uid, "token": token, "new_password": "12345678"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("new_password", response.data)
+
+
+@override_settings(GOOGLE_CLIENT_IDS=["web-client-id"])
+class GoogleLoginAPITests(APITestCase):
+    """POST /api/v1/auth/google/ - verifikasi ke Google dipalsukan lewat mock."""
+
+    def setUp(self):
+        cache.clear()
+        self.url = reverse("api:api_google_login")
+        self.info = {
+            "email": "Alisa.G@gmail.com", "email_verified": True,
+            "given_name": "Alisa", "family_name": "Selvia", "aud": "web-client-id",
+        }
+
+    def _post(self, info=None, error=None):
+        target = "main.api_views.verify_google_id_token"
+        with mock.patch(target, side_effect=error, return_value=info or self.info):
+            return self.client.post(self.url, {"id_token": "abc"}, format="json")
+
+    def test_new_google_user_is_created_and_gets_token(self):
+        response = self._post()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        user = User.objects.get(email="alisa.g@gmail.com")
+        self.assertEqual(user.username, "alisa.g")
+        self.assertFalse(user.has_usable_password())
+        self.assertEqual(response.data["token"], Token.objects.get(user=user).key)
+
+    def test_existing_user_with_same_email_is_reused(self):
+        existing = User.objects.create_user(
+            username="alisa", email="alisa.g@gmail.com", password="SandiLama12345",
+        )
+        response = self._post()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(response.data["token"], Token.objects.get(user=existing).key)
+
+    def test_username_collision_gets_suffix(self):
+        User.objects.create_user(username="alisa.g", password="SandiLama12345")
+        self._post()
+        self.assertTrue(User.objects.filter(username="alisa.g1").exists())
+
+    def test_invalid_google_token_is_rejected(self):
+        response = self._post(error=ValueError("bad"))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(User.objects.count(), 0)
+
+    def test_missing_id_token_is_rejected(self):
+        response = self.client.post(self.url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @override_settings(GOOGLE_CLIENT_IDS=[])
+    def test_not_configured_returns_503(self):
+        response = self._post()
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+class GoogleVerifyHelperTests(APITestCase):
+    """verify_google_id_token: cek audience dan email terverifikasi."""
+
+    def _verify(self, info):
+        from main.google_auth import verify_google_id_token
+
+        with mock.patch("main.google_auth.id_token.verify_oauth2_token", return_value=info):
+            return verify_google_id_token("abc", ["web-client-id"])
+
+    def test_valid_token_returns_info(self):
+        info = {"email": "a@b.com", "email_verified": True, "aud": "web-client-id"}
+        self.assertEqual(self._verify(info), info)
+
+    def test_wrong_audience_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._verify({"email": "a@b.com", "email_verified": True, "aud": "lain"})
+
+    def test_unverified_email_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._verify({"email": "a@b.com", "email_verified": False, "aud": "web-client-id"})

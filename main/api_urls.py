@@ -28,4 +28,12 @@ urlpatterns = [
     # Autentikasi token untuk aplikasi Flutter (Tutorial 10)
     path("auth/token/", authtoken_views.obtain_auth_token, name="api_token_auth"),
     path("auth/logout/", api_views.api_logout, name="api_logout"),
+    path("auth/register/", api_views.api_register, name="api_register"),
+    path("auth/password-reset/", api_views.api_password_reset, name="api_password_reset"),
+    path(
+        "auth/password-reset/confirm/",
+        api_views.api_password_reset_confirm,
+        name="api_password_reset_confirm",
+    ),
+    path("auth/google/", api_views.api_google_login, name="api_google_login"),
 ]

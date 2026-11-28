@@ -1,11 +1,31 @@
+import logging
+import re
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.tokens import default_token_generator
+from django.core.mail import send_mail
 from django.shortcuts import get_object_or_404
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.authtoken.models import Token
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+from main.google_auth import verify_google_id_token
 from main.models import Achievements, Education, Experience
 from main.permissions import IsPortfolioOwnerOrEditorOrReadOnly
-from main.serializers import AchievementsSerializer, EducationSerializer, ExperienceSerializer
+from main.serializers import (
+    AchievementsSerializer,
+    EducationSerializer,
+    ExperienceSerializer,
+    GoogleLoginSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
+    RegisterSerializer,
+)
 
 # ---------- helper bersama (pola sama untuk Achievements, Experience, dan Education) ----------
 # Note: awalnya saya nulis view-nya satu-satu per model dan hasilnya hampir kembar semua.
@@ -148,3 +168,141 @@ def api_logout(request):
         request.auth.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
 
+
+# ---------- Registrasi akun (untuk aplikasi Flutter) ----------
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def api_register(request):
+    """
+    Buat akun baru. Terbuka untuk siapa saja (AllowAny), jadi tidak butuh token.
+    Data tidak valid (email/username sudah dipakai, password lemah, dll.) -> 400
+    beserta pesan errornya. Akun yang dibuat adalah user biasa (bukan superuser).
+    """
+    serializer = RegisterSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response({"detail": "Akun berhasil dibuat."}, status=status.HTTP_201_CREATED)
+
+
+# ---------- Lupa kata sandi ----------
+
+User = get_user_model()
+logger = logging.getLogger(__name__)
+
+
+class PasswordResetThrottle(AnonRateThrottle):
+    scope = "password_reset"
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([PasswordResetThrottle])
+def api_password_reset(request):
+    """
+    Kirim kode atur ulang ke email. Respons SELALU sama (200) baik email terdaftar
+    maupun tidak, supaya endpoint ini tidak bisa dipakai menebak email yang terdaftar.
+    Kode berbentuk "<uid>.<token>" dan dimasukkan di layar Atur Ulang Kata Sandi.
+    """
+    serializer = PasswordResetRequestSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    email = serializer.validated_data["email"]
+
+    for user in User.objects.filter(email__iexact=email, is_active=True):
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        code = f"{uid}.{default_token_generator.make_token(user)}"
+        try:
+            send_mail(
+                subject="Kode atur ulang kata sandi MyPortfolio",
+                message=(
+                    f"Halo {user.first_name or user.username},\n\n"
+                    "Kami menerima permintaan untuk mengatur ulang kata sandi akunmu.\n"
+                    "Salin kode berikut ke aplikasi (berlaku 1 jam):\n\n"
+                    f"{code}\n\n"
+                    "Jika bukan kamu yang meminta, abaikan email ini."
+                ),
+                from_email=None,  # pakai DEFAULT_FROM_EMAIL
+                recipient_list=[user.email],
+            )
+        except Exception:
+            # Gagal kirim email dicatat di log, tapi tidak dibocorkan ke klien.
+            logger.exception("Gagal mengirim email reset password")
+
+    return Response(
+        {"detail": "Jika email terdaftar, kode atur ulang sudah dikirim."},
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([PasswordResetThrottle])
+def api_password_reset_confirm(request):
+    """Ganti kata sandi memakai uid + token dari kode di email."""
+    serializer = PasswordResetConfirmSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response({"detail": "Kata sandi diperbarui."}, status=status.HTTP_200_OK)
+
+
+# ---------- Login dengan Google ----------
+
+class GoogleLoginThrottle(AnonRateThrottle):
+    scope = "google_login"
+
+
+def _unique_username(base):
+    """Username unik dari bagian depan email, mis. alisa@gmail.com -> alisa, alisa1, ..."""
+    base = re.sub(r"[^\w.@+-]", "", base)[:140] or "user"
+    candidate, n = base, 0
+    while User.objects.filter(username__iexact=candidate).exists():
+        n += 1
+        candidate = f"{base}{n}"
+    return candidate
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([GoogleLoginThrottle])
+def api_google_login(request):
+    """
+    Tukar ID token Google (dari aplikasi Flutter) menjadi token DRF.
+    Token diverifikasi ke Google; akun dicocokkan lewat email yang sudah
+    terverifikasi, dan dibuat otomatis jika belum ada.
+    """
+    serializer = GoogleLoginSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+
+    if not settings.GOOGLE_CLIENT_IDS:
+        return Response(
+            {"detail": "Login Google belum dikonfigurasi di server."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    try:
+        info = verify_google_id_token(
+            serializer.validated_data["id_token"], settings.GOOGLE_CLIENT_IDS
+        )
+    except ValueError:
+        return Response(
+            {"detail": "Token Google tidak valid."}, status=status.HTTP_400_BAD_REQUEST
+        )
+
+    email = info["email"].lower()
+    user = User.objects.filter(email__iexact=email).first()
+    if user is None:
+        user = User(
+            username=_unique_username(email.split("@")[0]),
+            email=email,
+            first_name=(info.get("given_name") or "")[:150],
+            last_name=(info.get("family_name") or "")[:150],
+        )
+        user.set_unusable_password()  # masuk hanya lewat Google, sampai ia atur sandi
+        user.save()
+    elif not user.is_active:
+        return Response(
+            {"detail": "Akun dinonaktifkan."}, status=status.HTTP_403_FORBIDDEN
+        )
+
+    token, _ = Token.objects.get_or_create(user=user)
+    return Response({"token": token.key}, status=status.HTTP_200_OK)
