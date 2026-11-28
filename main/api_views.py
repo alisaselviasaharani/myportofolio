@@ -7,6 +7,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core.mail import send_mail
 from django.shortcuts import get_object_or_404
 from django.utils.encoding import force_bytes
+from django.utils.html import strip_tags
 from django.utils.http import urlsafe_base64_encode
 from rest_framework import status
 from rest_framework.authtoken.models import Token
@@ -306,3 +307,35 @@ def api_google_login(request):
 
     token, _ = Token.objects.get_or_create(user=user)
     return Response({"token": token.key}, status=status.HTTP_200_OK)
+
+
+# ---------- Akun & Profil (untuk aplikasi Flutter) ----------
+
+def _profile_payload(user):
+    return {
+        "username": user.username,
+        "email": user.email,
+        "full_name": user.get_full_name().strip(),
+    }
+
+
+@api_view(["GET", "PATCH"])
+@permission_classes([IsAuthenticated])
+def api_me(request):
+    """
+    GET   -> data akun milik pemanggil (username, email, full_name).
+    PATCH -> ubah full_name saja; username dan email tidak bisa diubah di sini.
+    """
+    user = request.user
+    if request.method == "PATCH":
+        full_name = strip_tags(str(request.data.get("full_name", ""))).strip()
+        if not full_name:
+            return Response(
+                {"full_name": ["Nama lengkap tidak boleh kosong."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        first, _, last = full_name.partition(" ")
+        user.first_name = first[:150]
+        user.last_name = last.strip()[:150]
+        user.save(update_fields=["first_name", "last_name"])
+    return Response(_profile_payload(user))

@@ -786,3 +786,37 @@ class GoogleVerifyHelperTests(APITestCase):
     def test_unverified_email_is_rejected(self):
         with self.assertRaises(ValueError):
             self._verify({"email": "a@b.com", "email_verified": False, "aud": "web-client-id"})
+
+
+class AccountMeAPITests(APITestCase):
+    """GET/PATCH /api/v1/auth/me/ untuk layar Akun & Profil."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="alisa", email="alisa@example.com", password="rahasia-123"
+        )
+        self.url = reverse("api:api_me")
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_get_returns_account(self):
+        self.client.force_authenticate(self.user)
+        data = self.client.get(self.url).json()
+        self.assertEqual(data["username"], "alisa")
+        self.assertEqual(data["email"], "alisa@example.com")
+
+    def test_patch_updates_full_name_only(self):
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(
+            self.url, {"full_name": "Alisa Selvia", "username": "x"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.get_full_name(), "Alisa Selvia")
+        self.assertEqual(self.user.username, "alisa")
+
+    def test_patch_rejects_empty_name(self):
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(self.url, {"full_name": "  "}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

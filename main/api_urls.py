@@ -36,4 +36,5 @@ urlpatterns = [
         name="api_password_reset_confirm",
     ),
     path("auth/google/", api_views.api_google_login, name="api_google_login"),
+    path("auth/me/", api_views.api_me, name="api_me"),
 ]
