@@ -37,4 +37,7 @@ urlpatterns = [
     ),
     path("auth/google/", api_views.api_google_login, name="api_google_login"),
     path("auth/me/", api_views.api_me, name="api_me"),
+
+    # Form Contact Me: pesan diteruskan ke email pemilik
+    path("contact/", api_views.api_contact, name="api_contact"),
 ]

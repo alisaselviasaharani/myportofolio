@@ -4,7 +4,7 @@ import re
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
-from django.core.mail import send_mail
+from django.core.mail import EmailMessage, send_mail
 from django.shortcuts import get_object_or_404
 from django.utils.encoding import force_bytes
 from django.utils.html import strip_tags
@@ -20,6 +20,7 @@ from main.models import Achievements, Education, Experience
 from main.permissions import IsPortfolioOwnerOrEditorOrReadOnly
 from main.serializers import (
     AchievementsSerializer,
+    ContactMessageSerializer,
     EducationSerializer,
     ExperienceSerializer,
     GoogleLoginSerializer,
@@ -339,3 +340,61 @@ def api_me(request):
         user.last_name = last.strip()[:150]
         user.save(update_fields=["first_name", "last_name"])
     return Response(_profile_payload(user))
+
+
+# ---------- Contact Me ----------
+# Form "Send Me a Message" di aplikasi Flutter. Tidak butuh login, jadi dibatasi
+# per IP (rate "contact" di settings) supaya tidak dipakai untuk spam.
+
+class ContactThrottle(AnonRateThrottle):
+    scope = "contact"
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([ContactThrottle])
+def api_contact(request):
+    """
+    Terima pesan pengunjung lalu teruskan ke email pemilik portofolio
+    (settings.CONTACT_RECIPIENT_EMAIL). Email pengirim dipasang sebagai Reply-To,
+    jadi pemilik bisa langsung membalas lewat Gmail.
+
+    201 -> terkirim | 400 -> data tidak valid | 429 -> terlalu sering
+    503 -> penerima belum dikonfigurasi | 502 -> server email gagal mengirim
+    """
+    serializer = ContactMessageSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+
+    recipient = settings.CONTACT_RECIPIENT_EMAIL
+    if not recipient:
+        logger.error("CONTACT_RECIPIENT_EMAIL belum diisi; pesan kontak tidak bisa dikirim")
+        return Response(
+            {"detail": "Penerima email belum dikonfigurasi di server."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    # Subjek satu baris saja: baris baru pada nama bisa dipakai untuk menyisipkan header.
+    name = " ".join(data["name"].split())
+    email = EmailMessage(
+        subject=f"[MyPortfolio] Pesan baru dari {name}",
+        body=(
+            f"Nama  : {name}\n"
+            f"Email : {data['email']}\n\n"
+            "Pesan:\n"
+            f"{data['message']}\n"
+        ),
+        from_email=None,  # pakai DEFAULT_FROM_EMAIL
+        to=[recipient],
+        reply_to=[data["email"]],
+    )
+    try:
+        email.send(fail_silently=False)
+    except Exception:
+        logger.exception("Gagal mengirim email pesan kontak")
+        return Response(
+            {"detail": "Server belum bisa mengirim email. Coba lagi nanti."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    return Response({"detail": "Pesan terkirim."}, status=status.HTTP_201_CREATED)

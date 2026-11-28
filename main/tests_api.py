@@ -820,3 +820,68 @@ class AccountMeAPITests(APITestCase):
         self.client.force_authenticate(self.user)
         response = self.client.patch(self.url, {"full_name": "  "}, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+@override_settings(CONTACT_RECIPIENT_EMAIL="owner@example.com")
+class ContactAPITests(APITestCase):
+    """Form Contact Me: pesan pengunjung diteruskan ke email pemilik."""
+
+    def setUp(self):
+        cache.clear()  # throttle memakai cache
+        self.url = reverse("api:api_contact")
+        self.payload = {
+            "name": "Budi Santoso",
+            "email": "budi@example.com",
+            "message": "Halo, saya tertarik berkolaborasi.",
+        }
+
+    def test_sends_email_to_owner_with_reply_to(self):
+        response = self.client.post(self.url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(mail.outbox), 1)
+        sent = mail.outbox[0]
+        self.assertEqual(sent.to, ["owner@example.com"])
+        self.assertEqual(sent.reply_to, ["budi@example.com"])
+        self.assertIn("Budi Santoso", sent.subject)
+        self.assertIn("Halo, saya tertarik berkolaborasi.", sent.body)
+        self.assertIn("budi@example.com", sent.body)
+
+    def test_no_login_required(self):
+        # Tanpa token pun tetap diterima (pengunjung umum).
+        response = APIClient().post(self.url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_invalid_data_is_rejected(self):
+        for bad in (
+            {**self.payload, "email": "bukan-email"},
+            {**self.payload, "name": ""},
+            {**self.payload, "message": ""},
+            {**self.payload, "message": "x" * 501},
+            {**self.payload, "name": "n" * 101},
+        ):
+            response = self.client.post(self.url, bad, format="json")
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, bad)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_newline_in_name_cannot_inject_headers(self):
+        payload = {**self.payload, "name": "Budi\nBcc: korban@example.com"}
+        response = self.client.post(self.url, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn("\n", mail.outbox[0].subject)
+        self.assertEqual(mail.outbox[0].bcc, [])
+
+    @override_settings(CONTACT_RECIPIENT_EMAIL="")
+    def test_missing_recipient_returns_503(self):
+        response = self.client.post(self.url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_email_failure_returns_502(self):
+        with mock.patch("main.api_views.EmailMessage.send", side_effect=OSError("smtp down")):
+            response = self.client.post(self.url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
+
+    def test_get_is_not_allowed(self):
+        self.assertEqual(
+            self.client.get(self.url).status_code, status.HTTP_405_METHOD_NOT_ALLOWED,
+        )

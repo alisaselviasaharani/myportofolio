@@ -77,16 +77,18 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "password_reset": "10/hour",
         "google_login": "30/hour",
+        "contact": "10/hour",
     },
 }
 
-# ---------- Email (Lupa Kata Sandi) ----------
+# ---------- Email (Lupa Kata Sandi dan Contact Me) ----------
 # Default: email TIDAK dikirim sungguhan, tapi dicetak di terminal tempat
 # `runserver` berjalan (cukup untuk development / demo). Untuk mengirim email
 # asli lewat Gmail, isi di .env.prod:
 #   EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
 #   EMAIL_HOST_USER=alamat@gmail.com
 #   EMAIL_HOST_PASSWORD=<App Password Gmail 16 karakter>
+#   CONTACT_RECIPIENT_EMAIL=alamat-tujuan@gmail.com   (opsional)
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
 )
@@ -98,6 +100,9 @@ EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 DEFAULT_FROM_EMAIL = os.getenv(
     "DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "noreply@myportfolio.local"
 )
+# Tujuan pesan dari form Contact Me (aplikasi Flutter). Kalau tidak diisi,
+# dipakai alamat pengirim (EMAIL_HOST_USER), jadi pesan masuk ke Gmail yang sama.
+CONTACT_RECIPIENT_EMAIL = os.getenv("CONTACT_RECIPIENT_EMAIL", EMAIL_HOST_USER)
 # Kode reset berlaku 1 jam (bawaan Django 3 hari, terlalu lama).
 PASSWORD_RESET_TIMEOUT = 60 * 60
 

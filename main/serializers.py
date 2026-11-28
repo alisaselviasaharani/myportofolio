@@ -307,3 +307,13 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
 
 class GoogleLoginSerializer(serializers.Serializer):
     id_token = serializers.CharField(max_length=4096)
+
+
+# ---------- Form Contact Me (diteruskan ke email pemilik) ----------
+
+class ContactMessageSerializer(serializers.Serializer):
+    """Batas panjang sama dengan form di aplikasi Flutter (nama 100, pesan 500)."""
+
+    name = serializers.CharField(max_length=100)
+    email = serializers.EmailField(max_length=254)
+    message = serializers.CharField(max_length=500)
