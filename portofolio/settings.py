@@ -114,8 +114,9 @@ GOOGLE_CLIENT_IDS = [
     client_id.strip()
     for client_id in os.getenv("GOOGLE_CLIENT_IDS", "").split(",")
     if client_id.strip()
+] or [
+    "492898133732-ablinjnv58q1r9stjgoaj3jhld5d87i9.apps.googleusercontent.com",
 ]
-
 # Local development CORS settings for Flutter Web (Chrome).
 # Uses the `PRODUCTION` flag from `.env` / `.env.prod` (Tutorial 00/01):
 # allow all origins locally (`PRODUCTION=False`), and restrict in production.
