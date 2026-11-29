@@ -197,6 +197,12 @@ class PasswordResetThrottle(AnonRateThrottle):
     scope = "password_reset"
 
 
+class PasswordResetConfirmThrottle(AnonRateThrottle):
+    """Batas sendiri untuk konfirmasi, supaya salah ketik kode tidak menghabiskan jatah kirim email."""
+
+    scope = "password_reset_confirm"
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([PasswordResetThrottle])
@@ -209,6 +215,13 @@ def api_password_reset(request):
     serializer = PasswordResetRequestSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     email = serializer.validated_data["email"]
+
+    if settings.EMAIL_BACKEND.endswith("console.EmailBackend"):
+        # Kode hanya dicetak di log server, tidak sampai ke inbox pengguna.
+        logger.warning(
+            "EMAIL_BACKEND masih console: email reset password TIDAK dikirim sungguhan. "
+            "Set EMAIL_BACKEND, EMAIL_HOST_USER, dan EMAIL_HOST_PASSWORD di environment server."
+        )
 
     for user in User.objects.filter(email__iexact=email, is_active=True):
         uid = urlsafe_base64_encode(force_bytes(user.pk))
@@ -238,7 +251,7 @@ def api_password_reset(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
-@throttle_classes([PasswordResetThrottle])
+@throttle_classes([PasswordResetConfirmThrottle])
 def api_password_reset_confirm(request):
     """Ganti kata sandi memakai uid + token dari kode di email."""
     serializer = PasswordResetConfirmSerializer(data=request.data)

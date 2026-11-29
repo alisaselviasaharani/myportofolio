@@ -76,6 +76,7 @@ REST_FRAMEWORK = {
     # (spam email reset password, coba-coba token Google).
     "DEFAULT_THROTTLE_RATES": {
         "password_reset": "10/hour",
+        "password_reset_confirm": "30/hour",
         "google_login": "30/hour",
         "contact": "10/hour",
     },
@@ -89,14 +90,24 @@ REST_FRAMEWORK = {
 #   EMAIL_HOST_USER=alamat@gmail.com
 #   EMAIL_HOST_PASSWORD=<App Password Gmail 16 karakter>
 #   CONTACT_RECIPIENT_EMAIL=alamat-tujuan@gmail.com   (opsional)
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+# Kalau EMAIL_BACKEND tidak diisi tapi kredensial SMTP ada, otomatis kirim
+# sungguhan lewat SMTP. Tanpa kredensial, email dicetak di log (development).
 EMAIL_BACKEND = os.getenv(
-    "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.smtp.EmailBackend"
+    if EMAIL_HOST_USER and EMAIL_HOST_PASSWORD
+    else "django.core.mail.backends.console.EmailBackend",
 )
 EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
-EMAIL_USE_TLS = True
-EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
-EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+# Port 587 -> TLS (bawaan). Untuk port 465 set EMAIL_USE_SSL=True dan EMAIL_USE_TLS=False.
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() == "true"
+EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() == "true"
+# Tanpa timeout, SMTP yang diblokir/lambat membuat request menggantung sampai
+# worker gunicorn dimatikan, dan aplikasi hanya melihat error koneksi.
+EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
 DEFAULT_FROM_EMAIL = os.getenv(
     "DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "noreply@myportfolio.local"
 )
@@ -221,13 +232,3 @@ STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 WHITENOISE_USE_FINDERS = True
-
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
-

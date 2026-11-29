@@ -660,6 +660,25 @@ class PasswordResetAPITests(APITestCase):
         response = self.client.post(self.request_url, {"email": "bukan-email"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_confirm_has_its_own_throttle_budget(self):
+        # Jatah kirim email (10/jam) habis -> permintaan ke-11 ditolak 429 ...
+        for _ in range(10):
+            self.client.post(self.request_url, {"email": "alisa@example.com"}, format="json")
+        blocked = self.client.post(
+            self.request_url, {"email": "alisa@example.com"}, format="json",
+        )
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        # ... tetapi memasukkan kode yang sudah dikirim tetap bisa.
+        uid, token = next(
+            line for line in mail.outbox[-1].body.splitlines() if "." in line and " " not in line
+        ).split(".", 1)
+        response = self.client.post(
+            self.confirm_url,
+            {"uid": uid, "token": token, "new_password": "SandiBaru98765"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
     def test_confirm_changes_password(self):
         uid, token = self._request_code().split(".", 1)
         response = self.client.post(
