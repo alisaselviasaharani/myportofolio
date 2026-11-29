@@ -17,7 +17,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from main.google_auth import verify_google_id_token
 from main.models import Achievements, Education, Experience
-from main.permissions import IsPortfolioOwnerOrEditorOrReadOnly
+from main.permissions import IsSuperuserOrReadOnly
 from main.serializers import (
     AchievementsSerializer,
     ContactMessageSerializer,
@@ -97,13 +97,13 @@ def _star(request, model, serializer_class, pk):
 # ---------- Achievements ----------
 
 @api_view(["GET", "HEAD", "POST"])
-@permission_classes([IsPortfolioOwnerOrEditorOrReadOnly])
+@permission_classes([IsSuperuserOrReadOnly])
 def achievements_list(request):
     return _list(request, Achievements, AchievementsSerializer)
 
 
 @api_view(["GET", "HEAD", "PUT", "PATCH", "DELETE"])
-@permission_classes([IsPortfolioOwnerOrEditorOrReadOnly])
+@permission_classes([IsSuperuserOrReadOnly])
 def achievements_detail(request, achievements_id):
     return _detail(request, Achievements, AchievementsSerializer, achievements_id)
 
@@ -117,13 +117,13 @@ def achievements_star(request, achievements_id):
 # ---------- Experience ----------
 
 @api_view(["GET", "HEAD", "POST"])
-@permission_classes([IsPortfolioOwnerOrEditorOrReadOnly])
+@permission_classes([IsSuperuserOrReadOnly])
 def experience_list(request):
     return _list(request, Experience, ExperienceSerializer)
 
 
 @api_view(["GET", "HEAD", "PUT", "PATCH", "DELETE"])
-@permission_classes([IsPortfolioOwnerOrEditorOrReadOnly])
+@permission_classes([IsSuperuserOrReadOnly])
 def experience_detail(request, experience_id):
     return _detail(request, Experience, ExperienceSerializer, experience_id)
 
@@ -137,7 +137,7 @@ def experience_star(request, experience_id):
 # ---------- Education ----------
 
 @api_view(["GET", "HEAD", "POST"])
-@permission_classes([IsPortfolioOwnerOrEditorOrReadOnly])
+@permission_classes([IsSuperuserOrReadOnly])
 def education_list(request):
     return _list(
         request,
@@ -149,7 +149,7 @@ def education_list(request):
 
 
 @api_view(["GET", "HEAD", "PUT", "PATCH", "DELETE"])
-@permission_classes([IsPortfolioOwnerOrEditorOrReadOnly])
+@permission_classes([IsSuperuserOrReadOnly])
 def education_detail(request, education_id):
     return _detail(request, Education, EducationSerializer, education_id)
 
@@ -197,12 +197,6 @@ class PasswordResetThrottle(AnonRateThrottle):
     scope = "password_reset"
 
 
-class PasswordResetConfirmThrottle(AnonRateThrottle):
-    """Batas sendiri untuk konfirmasi, supaya salah ketik kode tidak menghabiskan jatah kirim email."""
-
-    scope = "password_reset_confirm"
-
-
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([PasswordResetThrottle])
@@ -215,13 +209,6 @@ def api_password_reset(request):
     serializer = PasswordResetRequestSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     email = serializer.validated_data["email"]
-
-    if settings.EMAIL_BACKEND.endswith("console.EmailBackend"):
-        # Kode hanya dicetak di log server, tidak sampai ke inbox pengguna.
-        logger.warning(
-            "EMAIL_BACKEND masih console: email reset password TIDAK dikirim sungguhan. "
-            "Set EMAIL_BACKEND, EMAIL_HOST_USER, dan EMAIL_HOST_PASSWORD di environment server."
-        )
 
     for user in User.objects.filter(email__iexact=email, is_active=True):
         uid = urlsafe_base64_encode(force_bytes(user.pk))
@@ -251,7 +238,7 @@ def api_password_reset(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
-@throttle_classes([PasswordResetConfirmThrottle])
+@throttle_classes([PasswordResetThrottle])
 def api_password_reset_confirm(request):
     """Ganti kata sandi memakai uid + token dari kode di email."""
     serializer = PasswordResetConfirmSerializer(data=request.data)
@@ -330,6 +317,9 @@ def _profile_payload(user):
         "username": user.username,
         "email": user.email,
         "full_name": user.get_full_name().strip(),
+        # dipakai aplikasi Flutter untuk menampilkan tombol tambah/edit/hapus
+        # hanya bagi superuser (server tetap menolak lewat permission class)
+        "is_superuser": user.is_superuser,
     }
 
 
@@ -337,7 +327,7 @@ def _profile_payload(user):
 @permission_classes([IsAuthenticated])
 def api_me(request):
     """
-    GET   -> data akun milik pemanggil (username, email, full_name).
+    GET   -> data akun milik pemanggil (username, email, full_name, is_superuser).
     PATCH -> ubah full_name saja; username dan email tidak bisa diubah di sini.
     """
     user = request.user

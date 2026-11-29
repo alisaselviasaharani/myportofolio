@@ -77,25 +77,26 @@ class ResourceAPITestMixin:
         self.obj.refresh_from_db()
         self.assertEqual(self.obj.title, self.create_kwargs["title"])
 
-    def test_staff_without_editor_group_cannot_write(self):
+    def test_staff_without_superuser_cannot_write(self):
         self.visitor.is_staff = True
         self.visitor.save()
         self.client.force_authenticate(user=self.visitor)
         response = self.client.patch(self.detail_url, self.patch_payload, format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_editor_can_update_but_not_create_or_delete(self):
+    def test_editor_group_cannot_write(self):
+        # Group "Editor" (peran web Tugas 4) tidak punya hak tulis di API:
+        # tambah, edit, dan hapus hanya untuk superuser.
         self.visitor.groups.add(Group.objects.create(name="Editor"))
         self.client.force_authenticate(user=self.visitor)
 
-        response = self.client.patch(self.detail_url, self.patch_payload, format="json")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        response = self.client.put(self.detail_url, self.payload, format="json")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-
         self.assertEqual(self.client.post(self.list_url, self.payload, format="json").status_code, 403)
+        self.assertEqual(self.client.patch(self.detail_url, self.patch_payload, format="json").status_code, 403)
+        self.assertEqual(self.client.put(self.detail_url, self.payload, format="json").status_code, 403)
         self.assertEqual(self.client.delete(self.detail_url).status_code, 403)
         self.assertEqual(self.model.objects.count(), 1)
+        self.obj.refresh_from_db()
+        self.assertEqual(self.obj.title, self.create_kwargs["title"])
 
     # ----- tulis oleh pemilik -----
     def test_owner_can_create(self):
@@ -199,14 +200,15 @@ class AchievementsAPITest(ResourceAPITestMixin, APITestCase):
     patch_payload = {"title": "Changed", **secret}
     invalid_field_case = ({"achievements_image_url": "javascript:alert(1)"}, "achievements_image_url")
 
-    def test_secret_code_is_required_and_checked(self):
+    def test_superuser_does_not_need_secret_code(self):
+        # Hanya superuser yang boleh POST di API, dan ia sudah terautentikasi lewat
+        # token, jadi kode rahasia (milik form web) tidak diwajibkan lagi.
         self.client.force_authenticate(user=self.owner)
         without = {k: v for k, v in self.payload.items() if k != "secret_code"}
-        for data in (without, {**self.payload, "secret_code": "salah"}):
-            response = self.client.post(self.list_url, data, format="json")
-            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-            self.assertIn("secret_code", response.data)
-        self.assertEqual(self.model.objects.count(), 1)
+        response = self.client.post(self.list_url, without, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn("secret_code", response.data)
+        self.assertEqual(self.model.objects.count(), 2)
 
     def test_secret_code_is_not_required_when_updating(self):
         # Kode rahasia hanya untuk membuat data baru; edit dari halaman tidak mengirimnya.
@@ -325,7 +327,7 @@ class EducationAPITest(APITestCase):
             self.assertEqual(self.client.delete(self.detail_url).status_code, expected)
         self.assertUnchanged()
 
-    def test_staff_without_editor_group_cannot_write(self):
+    def test_staff_without_superuser_cannot_write(self):
         self.visitor.is_staff = True
         self.visitor.save()
         self.client.force_authenticate(user=self.visitor)
@@ -333,24 +335,14 @@ class EducationAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertUnchanged()
 
-    def test_editor_can_patch_and_put_but_not_create_or_delete(self):
+    def test_editor_group_cannot_write(self):
+        # Group "Editor" tidak punya hak tulis di API: hanya superuser.
         self.client.force_authenticate(user=self.editor)
-
-        response = self.client.patch(self.detail_url, {"degree": "Sistem Informasi"}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.obj.refresh_from_db()
-        self.assertEqual(self.obj.degree, "Sistem Informasi")
-        self.assertEqual(self.obj.institution, "Universitas Indonesia")  # PATCH tidak menimpa field lain
-
-        response = self.client.put(self.detail_url, self.payload, format="json")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.obj.refresh_from_db()
-        self.assertEqual(self.obj.institution, "SMAN 65 Jakarta")
-
         self.assertEqual(self.client.post(self.list_url, self.payload, format="json").status_code, 403)
+        self.assertEqual(self.client.patch(self.detail_url, {"degree": "Sistem Informasi"}, format="json").status_code, 403)
+        self.assertEqual(self.client.put(self.detail_url, self.payload, format="json").status_code, 403)
         self.assertEqual(self.client.delete(self.detail_url).status_code, 403)
-        self.assertEqual(Education.objects.count(), 1)
-        self.assertTrue(Education.objects.filter(pk=self.obj.pk).exists())
+        self.assertUnchanged()
 
     def test_owner_can_create_update_and_delete(self):
         self.client.force_authenticate(user=self.owner)
@@ -660,25 +652,6 @@ class PasswordResetAPITests(APITestCase):
         response = self.client.post(self.request_url, {"email": "bukan-email"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_confirm_has_its_own_throttle_budget(self):
-        # Jatah kirim email (10/jam) habis -> permintaan ke-11 ditolak 429 ...
-        for _ in range(10):
-            self.client.post(self.request_url, {"email": "alisa@example.com"}, format="json")
-        blocked = self.client.post(
-            self.request_url, {"email": "alisa@example.com"}, format="json",
-        )
-        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
-        # ... tetapi memasukkan kode yang sudah dikirim tetap bisa.
-        uid, token = next(
-            line for line in mail.outbox[-1].body.splitlines() if "." in line and " " not in line
-        ).split(".", 1)
-        response = self.client.post(
-            self.confirm_url,
-            {"uid": uid, "token": token, "new_password": "SandiBaru98765"},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-
     def test_confirm_changes_password(self):
         uid, token = self._request_code().split(".", 1)
         response = self.client.post(
@@ -824,6 +797,14 @@ class AccountMeAPITests(APITestCase):
         data = self.client.get(self.url).json()
         self.assertEqual(data["username"], "alisa")
         self.assertEqual(data["email"], "alisa@example.com")
+        self.assertFalse(data["is_superuser"])
+
+    def test_get_reports_superuser_flag(self):
+        admin = User.objects.create_superuser(
+            username="owner", email="owner@example.com", password="rahasia-123"
+        )
+        self.client.force_authenticate(admin)
+        self.assertTrue(self.client.get(self.url).json()["is_superuser"])
 
     def test_patch_updates_full_name_only(self):
         self.client.force_authenticate(self.user)

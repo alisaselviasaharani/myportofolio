@@ -88,9 +88,17 @@ class AchievementsSerializer(StarFieldsMixin, serializers.ModelSerializer):
         code = attrs.pop("secret_code", None)
 
         # Kode rahasia hanya diwajibkan saat membuat achievement baru (POST).
-        # Update (PUT/PATCH) oleh Editor atau pemilik tidak perlu memasukkan ulang kode,
-        # sama seperti form edit di halaman Achievements yang menyembunyikan field-nya.
+        # Update (PUT/PATCH) tidak perlu memasukkan ulang kode, sama seperti form edit
+        # di halaman Achievements yang menyembunyikan field-nya.
         if self.instance is not None:
+            return attrs
+
+        # Di API, menulis data hanya boleh superuser (lihat IsSuperuserOrReadOnly), dan
+        # superuser sudah terautentikasi lewat token, jadi tidak perlu kode rahasia lagi.
+        # Tanpa pengecualian ini aplikasi Flutter selalu gagal (400) saat menambah
+        # sertifikasi karena form mobile tidak punya kolom kode rahasia.
+        request = self.context.get("request")
+        if request is not None and request.user.is_superuser:
             return attrs
 
         # compare_digest dipakai (bukan ==) supaya perbandingan kodenya aman dari timing attack
