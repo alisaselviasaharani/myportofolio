@@ -752,6 +752,14 @@ class GoogleLoginAPITests(APITestCase):
         response = self.client.post(self.url, {}, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_google_unreachable_returns_503_with_message(self):
+        from main.google_auth import GoogleUnreachable
+
+        response = self._post(error=GoogleUnreachable("blocked"))
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIn("menghubungi Google", response.data["detail"])
+        self.assertEqual(User.objects.count(), 0)
+
     @override_settings(GOOGLE_CLIENT_IDS=[])
     def test_not_configured_returns_503(self):
         response = self._post()
@@ -774,6 +782,25 @@ class GoogleVerifyHelperTests(APITestCase):
     def test_wrong_audience_is_rejected(self):
         with self.assertRaises(ValueError):
             self._verify({"email": "a@b.com", "email_verified": True, "aud": "lain"})
+
+    def test_transport_error_becomes_google_unreachable(self):
+        from google.auth.exceptions import TransportError
+
+        from main.google_auth import GoogleUnreachable, verify_google_id_token
+
+        target = "main.google_auth.id_token.verify_oauth2_token"
+        with mock.patch(target, side_effect=TransportError("offline")):
+            with self.assertRaises(GoogleUnreachable):
+                verify_google_id_token("abc", ["web-client-id"])
+
+    def test_clock_skew_tolerance_is_passed_to_google(self):
+        from main.google_auth import CLOCK_SKEW_SECONDS, verify_google_id_token
+
+        info = {"email": "a@b.com", "email_verified": True, "aud": "web-client-id"}
+        target = "main.google_auth.id_token.verify_oauth2_token"
+        with mock.patch(target, return_value=info) as verify:
+            verify_google_id_token("abc", ["web-client-id"])
+        self.assertEqual(verify.call_args.kwargs["clock_skew_in_seconds"], CLOCK_SKEW_SECONDS)
 
     def test_unverified_email_is_rejected(self):
         with self.assertRaises(ValueError):

@@ -15,7 +15,7 @@ from rest_framework.decorators import api_view, permission_classes, throttle_cla
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
-from main.google_auth import verify_google_id_token
+from main.google_auth import GoogleUnreachable, verify_google_id_token
 from main.models import Achievements, Education, Experience
 from main.permissions import IsSuperuserOrReadOnly
 from main.serializers import (
@@ -284,6 +284,11 @@ def api_google_login(request):
     try:
         info = verify_google_id_token(
             serializer.validated_data["id_token"], settings.GOOGLE_CLIENT_IDS
+        )
+    except GoogleUnreachable:
+        return Response(
+            {"detail": "Server tidak dapat menghubungi Google untuk memverifikasi token."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
     except ValueError:
         return Response(
