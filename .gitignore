@@ -6,3 +6,19 @@ db.sqlite3
 .env.*
 data.json
 *.sqlite3
+
+# Python virtual environment
+venv/
+.venv/
+
+# Django secrets and local settings
+*.pem
+*.key
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

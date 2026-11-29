@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 from dotenv import load_dotenv
 import os
 from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -24,10 +25,14 @@ load_dotenv(BASE_DIR / ".env.prod")
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-&l-i^&wj_@+_m0la(wgme_n@4^g0dgi)1z!u7j6$2rxn-z)8$u'
+SECRET_KEY = os.getenv("SECRET_KEY")
 
+if not SECRET_KEY:
+    raise ImproperlyConfigured(
+        "SECRET_KEY must be configured in environment variables."
+    )
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+PRODUCTION = os.getenv("PRODUCTION", "False").lower() == "true"
 
 # 10.0.2.2 = alamat localhost komputer kamu dari dalam emulator Android
 ALLOWED_HOSTS = [
